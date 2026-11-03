@@ -17,6 +17,10 @@ is understood) or **observed** (inferred from the shipped data alone).
 > repository; you need your own copy of the game's resource pack to try the parser on real data.
 > The one sample file here, `example.uianimation`, was written by hand for this document, byte by
 > byte (section 12). It isn't taken from or derived from any game file.
+>
+> Minecraft and Minecraft Earth are trademarks of Microsoft Corporation. This project only describes
+> the file format. It is released into the public domain under the [Unlicense](LICENSE) and is
+> provided as is, without warranty: use it at your own risk.
 
 ---
 
