@@ -28,10 +28,10 @@ PROPERTIES = {
     0: "translation",  # vec2, canvas pixels from the centre (+y is down)
     1: "scale",        # vec2 multiplier
     2: "opacity",      # scalar 0..1
-    3: "rotation",     # scalar, degrees
+    3: "rotation",     # scalar, degrees; stored in the files but never applied by the game
     4: "image",        # resource index (kind-2 group) into Animation.resources
-    5: "unknown5",     # set on two shipped layers, with an empty or constant-0 track
-    6: "custom",       # marks a custom-renderer layer (item / mob model)
+    5: "unused5",      # set on two shipped layers; the game never applies it
+    6: "custom",       # element type: track value 1 = plain image, anything else = custom renderer
 }
 
 INTERP_LINEAR = 0
@@ -130,7 +130,7 @@ class Text:
     data_field: str                      # name of the data member holding the string
     font: str                            # e.g. "MinecraftSeven", "MinecraftTen"
     size: float
-    alignment: int                       # 1 = start at the anchor, 3 = centred
+    alignment: int                       # 1 = left, 2 = right, 3 = centre
     shadow: bool
 
 
@@ -159,7 +159,7 @@ class Channel:
 
     def visible_at(self, t: float) -> bool:
         start, end = self.span
-        return start > end or start <= t <= end
+        return start <= t <= end           # start > end (Origin): never drawn as its own element
 
 
 @dataclass
@@ -172,15 +172,15 @@ class State:
 @dataclass
 class DataMember:
     name: str
-    type: int                            # 0x00 int, 0x08 4-byte ARGB colour, 0x18 string, ...
+    type: int                            # 0x00 int32, 0x08 uint32 (colours), 0x10 float, 0x18 string, 0x20 bool
     offset: int                          # into DataHeader.defaults
     default: Any = None
 
 
 @dataclass
 class DataHeader:
-    unknown: int
-    type_pairs: list[tuple[int, int]]
+    version: int                         # 1 in every shipped file; the game ignores it
+    types: list[tuple[int, int]]         # (first_member, end_member) per struct type; the last is the root
     members: list[DataMember]
     defaults: bytes
 
@@ -278,8 +278,8 @@ def _read_channel(r: Reader, version: int) -> Channel:
 
 
 def _read_data_header(r: Reader) -> DataHeader:
-    unknown = r.u32()
-    type_pairs = [(r.varuint(), r.varuint()) for _ in range(r.count())]
+    version = r.u32()
+    type_ranges = [(r.varuint(), r.varuint()) for _ in range(r.count())]
     names = [r.string() for _ in range(r.count())]
     types = [r.u8() for _ in range(r.count())]
     offsets = [r.varuint() for _ in range(r.count())]
@@ -290,7 +290,7 @@ def _read_data_header(r: Reader) -> DataHeader:
         if m.type in (0x00, 0x08) and m.offset + 4 <= len(defaults):
             m.default = struct.unpack_from("<I", defaults, m.offset)[0]
         members.append(m)
-    return DataHeader(unknown, type_pairs, members, defaults)
+    return DataHeader(version, type_ranges, members, defaults)
 
 
 def parse(data: bytes) -> Animation:

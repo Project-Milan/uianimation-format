@@ -142,7 +142,7 @@ Channel {
         string data_field      data member holding the text to draw
         string font            "MinecraftSeven", "MinecraftTen", ...
         f32    size
-        u8     alignment       1 = start at the anchor, 3 = centred (2 also occurs)
+        u8     alignment       1 = left, 2 = right, 3 = centre (anything else: left)
         if version >= 4:
             bool shadow
     u8         mask            bit i set = property i is animated (section 6)
@@ -160,9 +160,9 @@ them all to `0xFFFFFFFF`.
 
 | Index | Meaning | Status |
 |---|---|---|
-| 0, 1 | 0.5/0.5 on 796 of 947 layers, 0/0 on 135, other values in [-0.02, 0.5] on the rest. Most likely the layer's pivot/anchor as a fraction of its size. | observed |
-| 2, 3 | Usually 562.5 × 1218, the canvas in points (half the pixel size). 0 × 0 on every layer that has a parent (5.3), and on two layers that have none. | observed |
-| 4, 5 | The layer's **visible span** in seconds, `[start, end]`. Outside it the layer isn't drawn at all. If `start > end` (Origin uses `FLT_MAX, 0`), the layer is always visible. | confirmed |
+| 0, 1 | 0.5/0.5 on 796 of 947 layers, 0/0 on 135, other values in [-0.02, 0.5] on the rest. Most likely the layer's pivot/anchor as a fraction of its size in the authoring tool. **The game never reads them.** | confirmed (unused) |
+| 2, 3 | Usually 562.5 × 1218, the canvas in points (half the pixel size). 0 × 0 on every layer that has a parent (5.3), and on two layers that have none. The game copies them into the runtime layer but doesn't use them to place or scale anything. | confirmed (unused) |
+| 4, 5 | The layer's **visible span** in seconds, `[start, end]`. A spawned element is drawn only while `start <= t <= end`. With `start > end` (Origin uses `FLT_MAX, 0`) it is never drawn. The span doesn't apply to a layer that poses an existing control (5.3). | confirmed |
 
 The visible span matters. Particle bursts rely on it to make their squares vanish once they have
 flown out, so they don't sit on their last keyframe for the rest of the sequence.
@@ -174,9 +174,16 @@ A channel with `has_text` is a text element, not an image. Its string comes from
 
 - **v1–v3 files:** the game discards the stored `size`, uses **2.0**, and turns the shadow **on**.
   The authored sizes (60, 90, 120) are never used.
-- **v4/v5:** `size` and `shadow` are used as stored. Most sizes are small (0.75, 1.65, 2.0, 12.02)
-  and act as a multiplier on the default text height. A handful of layers carry canvas-pixel-sized
-  values such as 60. The format has no flag that tells the two apart.
+- **v4/v5:** `size` and `shadow` are used as stored.
+- **`size` is always a font scale**, handed to the text measurer as is (it isn't multiplied by the
+  layer scale or the screen scale; the layer's matrix is applied when the text is drawn). The six
+  v5 layers that store 60 (`Text` in the slot animations, `text` in `tab_complete_banner`) are
+  all bound to an existing control through `control_layers`, so their text block is never used.
+- **`alignment`** maps to the engine's text alignment as `value − 1`: 1 = left, 2 = right,
+  3 = centre. Any other value falls back to left. The text box is centred on the layer position
+  whatever the alignment.
+- The string is passed through the game's localisation lookup, so it may be a translation key.
+- A text layer whose string resolves empty isn't drawn as text.
 - The shadow is drawn black, offset by a fraction of the text size.
 
 ### 5.3 Special layers
@@ -184,11 +191,16 @@ A channel with `has_text` is a text element, not an image. Its string comes from
 - **`Origin`** (present in nearly every file) is the transform of the *hosting control itself*,
   which is the control the sequence plays on. It isn't a parent of the other layers and isn't
   drawn. Several files keep its opacity at 0 while their other layers show.
+- **Control layers and spawned layers:** a layer bound to an existing control (the manager's or
+  command's `control_layers`) *poses* that control: opacity sets the control's alpha, the image
+  index sets its sprite texture, and translation/scale become the control's relative transform.
+  Its visible span is ignored. Every other layer is *spawned* as a temporary image, text or
+  custom-renderer element for as long as its span allows.
 - **Child layers:** a layer whose `parent` isn't *none* is a child of the layer at that index in
   the channel list. The parent always comes earlier in the file. The game builds a 3×3 matrix per
-  layer and multiplies the child's by its parent's (`parent · child`), so the child's translation
-  is scaled and rotated by the parent and then offset by the parent's translation, and its scale
-  and rotation accumulate. A parent may itself have a parent. Opacity isn't part of the matrix
+  layer from scale and translation only and multiplies the child's by its parent's
+  (`parent · child`), so the child's translation is scaled by the parent and then offset by the
+  parent's translation, and its scale multiplies the parent's. A parent may itself have a parent. Opacity isn't part of the matrix
   and isn't inherited: the grouping layers (`Null Layer`, `Parent_Scale`, `global_scale`) sit at
   opacity 0 for the whole timeline while their children animate their own. 51 of the 947 shipped
   layers have a parent: the particles of the burst effects, and each glow of the boost effects,
@@ -209,17 +221,23 @@ The `mask` byte selects which of up to 7 properties a layer animates. Each set b
 |---|---|---|---|---|
 | 0 | **translation** | one vec2 group in `a`, **or** scalar x in `a` + scalar y in `b` | canvas pixels from the centre, +y down | confirmed |
 | 1 | **scale** | vec2 in `a` | multiplier (1, 1 = rest) | confirmed |
-| 2 | **opacity** | scalar in `a` | 0..1 | observed (consistent across all files) |
-| 3 | **rotation** | scalar in `a` | degrees (−15..90 in shipped data) | observed |
-| 4 | **image** | index group (kind 2) in `a` | index into `resources` | observed |
-| 5 | unknown | scalar | set on only two layers, with an empty or constant-0 track | — |
-| 6 | **custom renderer** | index group (kind 2) in `a` | presence marks the layer; track content unclear | observed |
+| 2 | **opacity** | scalar in `a` | 0..1 | confirmed |
+| 3 | **rotation** | scalar in `a` | degrees (−15..90 in shipped data). **Sampled but never applied by the game** (see below). | confirmed (unused) |
+| 4 | **image** | index group (kind 2) in `a` | index into `resources`; out-of-range indices are ignored | confirmed |
+| 5 | unused | scalar | set on only two layers, with an empty or constant-0 track. **Sampled but never applied by the game.** | confirmed (unused) |
+| 6 | **element type** | index group (kind 2) in `a` | 1 = plain image (also the default when the bit is clear); any other value = custom renderer. Every shipped track holds 0. | confirmed |
 
 In shipped data, every layer animates bits 0–3. Translation splits evenly between
 the two layouts: 478 layers use a single vec2 group, 469 use separate x/y scalar groups.
 
-The game's sampler supports more property types (its dispatch has 9 cases), but the mask has only
-7 bits and only the ones above occur in shipped data.
+The game samples all seven properties every frame but acts on only five of them: 0, 1, 2, 4 and 6.
+Properties 3 and 5 have no handler, so **rotation never reaches the screen**. Only two shipped
+files would show it: `ar_scanning` tilts its phone between −15° and 15°, and
+`particle_burst_small_03` holds its squares at 90°. An implementation that wants to match the
+game leaves rotation out; one that wants what the artist drew applies it about the layer centre.
+
+Properties 0 and 1 may each use one vec2 group or two scalar groups (`a` = x, `b` = y); the
+others take a single group. The sampler's dispatch has 9 cases, but the mask has only 7 bits.
 
 ---
 
@@ -301,20 +319,41 @@ and default values. A command whose `data` doesn't set a member falls back to it
 
 ```
 DataDefaults {
-    u32                       unknown       1 in every shipped file
-    vector<(varuint, varuint)> type_pairs   always exactly [(0, N)], N = number of members
+    u32                       version       1 in every shipped file; the game reads and ignores it
+    vector<(varuint, varuint)> types        one (first_member, end_member) range per struct type; the
+                                            last entry is the root object. Always [(0, N)] in shipped files
     vector<string>            names
-    vector<u8>                types         0x00 integer, 0x08 4-byte ARGB colour, 0x18 string
+    vector<u8>                member_types  see the type byte below
     vector<varuint>           offsets       byte offset of each member into `defaults`
     vector<u8>                defaults      the default values, packed
 }
 ```
 
+The block is a general typed-struct description. It can describe nested objects and lists, but the
+shipped animations only ever declare one flat root object, which is why `types` is always the
+single range `(0, N)`.
+
+The type byte:
+
+| Bits | Meaning |
+|---|---|
+| bit 0 | the member is a **list** of the type the other bits describe |
+| bit 1 | the member is an **object**; `byte >> 2` is then an index into `types` |
+| bit 2 | with bits 0 and 1 clear: no value |
+| `byte >> 3` | for a primitive: 0 = int32, 1 = uint32, 2 = float, 3 = string, 4 = bool |
+
+So `0x00` is a signed integer, `0x08` an unsigned integer (colours are stored this way), `0x10` a
+float, `0x18` a string and `0x20` a bool. Shipped files use only `0x00`, `0x08` and `0x18`.
+
+In `defaults`, each primitive sits at its `offset` rounded up to its own size (4 bytes; 1 for a
+bool). A string is a `u32` byte length, 4-byte aligned, followed by its bytes.
+
 - 4-byte values (types `0x00` and `0x08`) are little-endian. Colours are ARGB: `0xFFFFEFAC` is the
   pale yellow of the level-up title, and `0xFFFFFFFF` (white) is by far the most common default.
 - Integer members' names carry a **trailing NUL** in the data (`"item_id\0"`, `"item_aux\0"`).
   The other names don't.
-- String defaults appear as zero bytes. Strings always come from the command's `data` in practice.
+- String defaults are all empty (a zero length). Strings always come from the command's `data` in
+  practice.
 - The parallel vectors were always the same length in shipped data. Treat a mismatch as
   corruption.
 
@@ -327,12 +366,13 @@ shipped v1 files, which looks like an empty JSON property bag left over from an 
 
 Sampling one layer at time `t` (seconds on the asset timeline):
 
-1. **Visibility:** if `base[4] <= base[5]` and `t` is outside `[base[4], base[5]]`, the layer isn't
-   drawn.
+1. **Visibility:** a spawned layer is drawn only while `base[4] <= t <= base[5]`. A layer that
+   poses an existing control ignores the span.
 2. **For each set mask bit**, sample its group(s):
-   - Before the first key, or with only one key: the first key's value.
-   - At or after the last key: the last key's value.
-   - Otherwise find keys `a`, `b` with `a.time <= t < b.time` and compute
+   - Find keys `a`, `b` with `a.time <= t < b.time`. If there is no such pair (a single key, `t`
+     before the first key, or `t` at or after the last key), the result is the **last** key's
+     *stored* value, with its flags **not** applied (see the note below).
+   - Otherwise compute
      `u = (t − a.time) / (b.time − a.time)`, then:
      - `a.interp == 0`: linear, `value = va + (vb − va)·u`.
      - `a.interp == 1`: cubic-bezier easing. Treat `(x1, y1, x2, y2)` as the curve
@@ -344,11 +384,21 @@ Sampling one layer at time `t` (seconds on the asset timeline):
      - Index groups (kind 2) never interpolate. They step.
    - Key values are resolved first (flags, section 7.1).
 3. **Compose:** translation as (x, y), from the single vec2 group or from the x group plus the y
-   group. Then scale, opacity, rotation and image index. Child layers compose onto their parent as
-   described in 5.3.
+   group. Then scale, opacity and image index. The game stops there: rotation is sampled but
+   dropped (section 6). Child layers compose onto their parent as described in 5.3. When several
+   animations drive one layer at once, the game averages their scale and translation by weight;
+   opacity and image come from the last one.
 4. **Place on screen:** `screen_pos = anchor + translation · (screen_w / canvas_width)`. The
    anchor is where the command plays: the centre of its control, or the screen centre. Layer
    size on screen is `(width, height) · scale · (screen_w / canvas_width)`.
+
+**Past the last key.** Because the fallback returns the stored value without resolving flags, a
+track whose last key is *from data* or *relative* doesn't hold its resolved end value once `t`
+reaches that key: a from-data key yields its variable index reinterpreted as a float (in effect
+0), a relative key yields only its own delta. 25 shipped tracks end this way, all of them
+translations (the XP orbs, the tappable reward and chest, the ruby). The parser here resolves the
+flags instead, which holds the pose the artist intended, and before the first key it returns the
+first key rather than the last.
 
 `sample_channel()` in the parser does steps 1–3. Step 4 depends on your renderer.
 
@@ -408,8 +458,8 @@ and one state, `Enter`.
 0073  00 00 00 00 00 00 80 3f      start = 0.0, duration = 1.0
 007b  00                         resources: 0
 007c  00                         variables: 0          (v ≥ 3)
-007d  01 00 00 00                defaults: unknown = 1  (v ≥ 2)
-0081  00 00 00 00 00               type_pairs, names, types, offsets, defaults: all empty
+007d  01 00 00 00                defaults: version = 1  (v ≥ 2)
+0081  00 00 00 00 00               types, names, member_types, offsets, defaults: all empty
 0086                             end of file
 ```
 
@@ -461,12 +511,14 @@ values there as an error.
 
 Contributions welcome.
 
-- `base[0..1]`: most likely pivot/anchor fractions. Not yet confirmed how they combine with
-  scale and rotation.
-- The data block's `unknown` u32 (always 1) and `type_pairs` (always `[(0, N)]`).
-- Property bit 5 and the exact content of the bit-6 track.
-- Text size units in v4/v5: multiplier vs pixels, with nothing in the file to tell them apart.
-- Text alignment value 2 (6 layers). It is probably "end", but this isn't verified.
+- What `base[0..3]` and property 5 meant to the authoring tool. The game ignores all of them, so
+  only their values in the files are left to go on (`base[0..1]` looks like an anchor fraction,
+  `base[2..3]` like a rest position in half-pixels).
+- The `interp` byte on a track's last key, and the handful of mid-track values other than 0, 1
+  and 2. The game never reads the last key's byte and treats every other value as hold, so these
+  look like bytes the exporter left uninitialised.
+- Whether the stored-value fallback past the last key (section 11) is ever visible in the game, or
+  whether sequences always end a command before it shows.
 
 ---
 

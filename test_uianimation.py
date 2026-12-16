@@ -120,7 +120,7 @@ def build(version=5):
     if version > 2:
         w.varuint(1).string("Chest_Y")
     if version >= 2:
-        w.u32(1).varuint(1).varuint(0).varuint(1)        # unknown, type pairs [(0, 1)]
+        w.u32(1).varuint(1).varuint(0).varuint(1)        # version, type ranges [(0, 1)]
         w.varuint(1).string("Chest_Color")               # member names
         w.varuint(1).u8(0x08)                            # member types
         w.varuint(1).varuint(0)                          # member offsets
@@ -157,7 +157,7 @@ class SyntheticTests(unittest.TestCase):
         self.assertEqual(s["image"], "textures/ui/chest_closed")
         self.assertEqual(ua.sample_channel(ch, 1.6, ctx)["image"], "textures/ui/chest_open")
         self.assertFalse(ua.sample_channel(ch, 0.1, ctx)["visible"])
-        self.assertTrue(ua.sample_channel(a.channel("Origin"), 0.1, ctx)["visible"])
+        self.assertFalse(ua.sample_channel(a.channel("Origin"), 0.1, ctx)["visible"])  # FLT_MAX..0: never spawned
 
     def test_bezier_ease_ends(self):
         b = (0.42, 0.0, 0.58, 1.0)
