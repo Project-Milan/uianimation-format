@@ -143,7 +143,7 @@ class Component:
 @dataclass
 class Channel:
     name: str                            # layer name ("Origin", "Chest_Closed", ...)
-    id: int
+    parent: int                          # index of the parent layer in Animation.channels (NONE_INDEX = none)
     width: int                           # layer size in canvas pixels
     height: int
     base: tuple                          # 6 floats; see README (canvas pts w/h, visible span)
@@ -242,7 +242,7 @@ def _read_key(r: Reader, kind: int, version: int) -> Key:
 
 def _read_channel(r: Reader, version: int) -> Channel:
     name = r.string()
-    cid = r.varuint64() if version < 5 else r.varuint()
+    parent = _clamp_index(r.varuint64() if version < 5 else r.varuint())
     width, height = r.u32(), r.u32()
     base = tuple(r.f32() for _ in range(6))
     color_field = r.string()
@@ -274,7 +274,7 @@ def _read_channel(r: Reader, version: int) -> Channel:
         keys = [_read_key(r, kind, version) for _ in range(r.count())]
         groups.append(Group(kind, keys))
 
-    return Channel(name, cid, width, height, base, color_field, text, mask, components, groups)
+    return Channel(name, parent, width, height, base, color_field, text, mask, components, groups)
 
 
 def _read_data_header(r: Reader) -> DataHeader:
@@ -412,7 +412,10 @@ def sample_group(group: Group, t: float, ctx: Context, comp: int = 0) -> tuple[f
 
 
 def sample_channel(ch: Channel, t: float, ctx: Context) -> dict:
-    """Sample every animated property of one layer at time t (seconds on the asset timeline)."""
+    """Sample every animated property of one layer at time t (seconds on the asset timeline).
+
+    The values are the layer's own. A layer with a parent is composed onto it afterwards (README 5.3).
+    """
     out: dict[str, Any] = {"visible": ch.visible_at(t)}
 
     def grp(i: int) -> Optional[Group]:
@@ -469,6 +472,9 @@ def dump(anim: Animation, out=sys.stdout) -> None:
             p(f"  data member {m.name!r} type 0x{m.type:02x} @{m.offset}{d}")
     for c in anim.channels:
         p(f"\nchannel {c.name!r}  size {c.width}x{c.height}  base {_fmt(c.base)}  mask 0x{c.mask:02x}")
+        if c.parent != NONE_INDEX:
+            p(f"  parent: channel {c.parent} {anim.channels[c.parent].name!r}" if c.parent < len(anim.channels)
+              else f"  parent: channel {c.parent} (out of range)")
         if c.color_field:
             p(f"  colour from data member {c.color_field!r}")
         if c.text:

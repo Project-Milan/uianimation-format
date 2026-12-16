@@ -100,7 +100,7 @@ Version gating summary (all of it is detailed below):
 
 | Feature | v1 | v2 | v3 | v4 | v5 |
 |---|---|---|---|---|---|
-| Channel `id` | `varuint64` | `varuint64` | `varuint64` | `varuint64` | `varuint` |
+| Channel `parent` | `varuint64` | `varuint64` | `varuint64` | `varuint64` | `varuint` |
 | Component group indices | `u64`×2 | `u64`×2 | `u64`×2 | `u64`×2 | `u32`×2 |
 | Per-key `flags` byte | no | no | yes | yes | yes |
 | Text shadow `bool` | no¹ | no¹ | no¹ | yes | yes |
@@ -131,7 +131,8 @@ To draw on a screen of width `W`, multiply by `W / canvas_width`.
 ```
 Channel {
     string     name            layer name: "Origin", "Chest_Open", "Particle_07", ...
-    id         id              varuint64 if version < 5, else varuint; 0xFFFFFFFF[FFFFFFFF] = none
+    index      parent          index of the parent layer (5.3); varuint64 if version < 5, else varuint;
+                               0xFFFFFFFF[FFFFFFFF] = none
     u32        width           layer size in canvas pixels
     u32        height
     f32[6]     base            see 5.1
@@ -160,7 +161,7 @@ them all to `0xFFFFFFFF`.
 | Index | Meaning | Status |
 |---|---|---|
 | 0, 1 | 0.5/0.5 on 796 of 947 layers, 0/0 on 135, other values in [-0.02, 0.5] on the rest. Most likely the layer's pivot/anchor as a fraction of its size. | observed |
-| 2, 3 | Usually 562.5 × 1218, the canvas in points (half the pixel size). **0 × 0 marks a child layer** (5.3). | confirmed (child rule) / observed |
+| 2, 3 | Usually 562.5 × 1218, the canvas in points (half the pixel size). 0 × 0 on every layer that has a parent (5.3), and on two layers that have none. | observed |
 | 4, 5 | The layer's **visible span** in seconds, `[start, end]`. Outside it the layer isn't drawn at all. If `start > end` (Origin uses `FLT_MAX, 0`), the layer is always visible. | confirmed |
 
 The visible span matters. Particle bursts rely on it to make their squares vanish once they have
@@ -183,10 +184,15 @@ A channel with `has_text` is a text element, not an image. Its string comes from
 - **`Origin`** (present in nearly every file) is the transform of the *hosting control itself*,
   which is the control the sequence plays on. It isn't a parent of the other layers and isn't
   drawn. Several files keep its opacity at 0 while their other layers show.
-- **Child layers:** a layer whose `base[2]` and `base[3]` are both 0 is a child of the nearest
-  *preceding* sized layer. Its translation is scaled by the parent's scale and offset by the
-  parent's translation. Its scale and opacity multiply the parent's. VFX groups use this, for
-  example `Parent_Scale` in the burst effects.
+- **Child layers:** a layer whose `parent` isn't *none* is a child of the layer at that index in
+  the channel list. The parent always comes earlier in the file. The game builds a 3×3 matrix per
+  layer and multiplies the child's by its parent's (`parent · child`), so the child's translation
+  is scaled and rotated by the parent and then offset by the parent's translation, and its scale
+  and rotation accumulate. A parent may itself have a parent. Opacity isn't part of the matrix
+  and isn't inherited: the grouping layers (`Null Layer`, `Parent_Scale`, `global_scale`) sit at
+  opacity 0 for the whole timeline while their children animate their own. 51 of the 947 shipped
+  layers have a parent: the particles of the burst effects, and each glow of the boost effects,
+  which follows its own particle.
 - **Custom layers:** property bit 6 marks a layer drawn by a custom renderer (an item icon or a
   mob model) rather than an image. The renderer receives the command's `data`, for example
   `item_id` and `item_aux`.
@@ -374,7 +380,7 @@ and one state, `Enter`.
 000c  00 00 80 3f                duration = 1.0
 0010  01                         channels: 1
 0011  03 42 6f 78                  name = "Box"
-0015  ff ff ff ff 0f               id = 0xFFFFFFFF (none; varuint, v5)
+0015  ff ff ff ff 0f               parent = 0xFFFFFFFF (none; varuint, v5)
 001a  40 00 00 00                  width  = 64
 001e  40 00 00 00                  height = 64
 0022  00 00 00 3f 00 00 00 3f      base[0..1] = 0.5, 0.5
@@ -431,9 +437,11 @@ values there as an error.
 
 ## 14. Pitfalls
 
-- **Read the id and group indices by version.** v1–v4 use a 64-bit var-int id and **fixed** 8-byte
-  group indices. v5 uses a 32-bit var-int id and **fixed** 4-byte indices. The id is a var-int in
-  every version; reading it as a fixed `u32` in v5 desynchronises everything after it.
+- **Read the parent index and group indices by version.** v1–v4 use a 64-bit var-int parent and
+  **fixed** 8-byte group indices. v5 uses a 32-bit var-int parent and **fixed** 4-byte indices. The
+  parent index is a var-int in every version; reading it as a fixed `u32` in v5 desynchronises everything after it.
+- **A zero-sized layer isn't necessarily a child.** Only the `parent` index says so, and the
+  parent is often not the nearest full-size layer before it.
 - **Per-key flags exist only from v3.** In v1/v2 every key goes straight from `time` to its value.
 - **The value kind is per group, not per key.** A from-data key carries no inline value at all,
   whatever the group kind.
@@ -455,7 +463,6 @@ Contributions welcome.
 
 - `base[0..1]`: most likely pivot/anchor fractions. Not yet confirmed how they combine with
   scale and rotation.
-- The channel `id`: set on 51 of 947 layers, none on the rest. Its purpose is unknown.
 - The data block's `unknown` u32 (always 1) and `type_pairs` (always `[(0, N)]`).
 - Property bit 5 and the exact content of the bit-6 track.
 - Text size units in v4/v5: multiplier vs pixels, with nothing in the file to tell them apart.
